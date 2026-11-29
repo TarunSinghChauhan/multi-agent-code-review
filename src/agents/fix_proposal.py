@@ -62,18 +62,23 @@ FIX_TEMPLATES = {
 }
 
 
+MAX_PROPOSALS = 5
+
+
 async def fix_proposal_agent(state: PRState) -> dict:
     """Agent 3: Fix Proposal Generator — zero API cost using templates."""
     logger.info("fix_proposal_agent_started", job_id=state["job_id"])
     proposals: list[FixProposal] = []
 
-    critical_high = [
-        i for i in state["issues"]
-        if i.severity in ("critical", "high")
-    ][:5]
-
+    # The cap applies to proposals, not to the issues looked at. It used to cut the issue list to
+    # the first five critical/high issues before skipping duplicates and types without a template,
+    # so five findings of one kind (or five without a template) hid every proposal after them.
     seen_types = set()
-    for issue in critical_high:
+    for issue in state["issues"]:
+        if len(proposals) >= MAX_PROPOSALS:
+            break
+        if issue.severity not in ("critical", "high"):
+            continue
         if issue.issue_type in FIX_TEMPLATES and issue.issue_type not in seen_types:
             template = FIX_TEMPLATES[issue.issue_type]
             proposals.append(FixProposal(
