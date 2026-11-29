@@ -27,6 +27,42 @@ def _get_client() -> AsyncOpenAI:
     return _client
 
 
+_FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
+_MUTABLE_LITERALS = (ast.List, ast.Dict, ast.Set, ast.ListComp, ast.DictComp, ast.SetComp)
+_MUTABLE_FACTORIES = {"list", "dict", "set", "bytearray"}
+
+
+def _is_mutable_default(node) -> bool:
+    if isinstance(node, _MUTABLE_LITERALS):
+        return True
+    # list(), dict(), set() as a default are shared between calls just like [] and {}
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in _MUTABLE_FACTORIES
+    )
+
+
+def _mutable_default_names(args: ast.arguments) -> list[str]:
+    """Names of parameters whose default value is a mutable object.
+
+    Covers positional-only, regular and keyword-only parameters; the old check looked at
+    args.defaults only, so `def f(*, opts={})` was never reported.
+    """
+    positional = [*args.posonlyargs, *args.args]
+    names = [
+        arg.arg
+        for arg, default in zip(positional[len(positional) - len(args.defaults):], args.defaults)
+        if _is_mutable_default(default)
+    ]
+    names += [
+        arg.arg
+        for arg, default in zip(args.kwonlyargs, args.kw_defaults)
+        if default is not None and _is_mutable_default(default)
+    ]
+    return names
+
+
 def _analyze_python_ast(code: str) -> list[dict]:
     """Pure static analysis using Python's AST. No API calls needed."""
     issues = []
@@ -36,13 +72,15 @@ def _analyze_python_ast(code: str) -> list[dict]:
         return [{"type": "syntax_error", "line": e.lineno, "msg": str(e)}]
 
     for node in ast.walk(tree):
-        # Functions with too many arguments
-        if isinstance(node, ast.FunctionDef):
-            if len(node.args.args) > 7:
+        # Functions with too many arguments. async def is checked too (FastAPI handlers are
+        # async), and positional-only and keyword-only parameters count as arguments.
+        if isinstance(node, _FUNCTION_NODES):
+            n_args = len(node.args.posonlyargs) + len(node.args.args) + len(node.args.kwonlyargs)
+            if n_args > 7:
                 issues.append({
                     "type": "too_many_args",
                     "line": node.lineno,
-                    "msg": f"Function '{node.name}' has {len(node.args.args)} arguments (max recommended: 7)",
+                    "msg": f"Function '{node.name}' has {n_args} arguments (max recommended: 7)",
                 })
 
         # Bare except clauses
@@ -53,15 +91,17 @@ def _analyze_python_ast(code: str) -> list[dict]:
                 "msg": "Bare 'except:' clause catches all exceptions including KeyboardInterrupt",
             })
 
-        # Mutable default arguments
-        if isinstance(node, ast.FunctionDef):
-            for default in node.args.defaults:
-                if isinstance(default, (ast.List, ast.Dict, ast.Set)):
-                    issues.append({
-                        "type": "mutable_default_arg",
-                        "line": node.lineno,
-                        "msg": f"Function '{node.name}' uses mutable default argument",
-                    })
+        # Mutable default arguments: one finding per function, naming the parameters (separate
+        # findings for the same function and line were merged into one by the deduplicator,
+        # which lost all but the first).
+        if isinstance(node, _FUNCTION_NODES):
+            mutable = _mutable_default_names(node.args)
+            if mutable:
+                issues.append({
+                    "type": "mutable_default_arg",
+                    "line": node.lineno,
+                    "msg": f"Function '{node.name}' uses mutable default argument(s): {', '.join(mutable)}",
+                })
 
         # Global variables
         if isinstance(node, ast.Global):
