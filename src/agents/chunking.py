@@ -61,6 +61,21 @@ def split_for_llm(
     return chunks[:max_chunks]
 
 
+def unreviewed_tail(code: str, chunks: list[tuple[int, str]]) -> tuple[int, int] | None:
+    """(characters, first line) of the end of code that split_for_llm dropped, or None.
+
+    The pieces are consecutive from the start of the file, so what they do not cover is a
+    tail. This is how a caller can tell that max_chunks cut text off: the default limits
+    always cover MAX_CODE_CHARS=6000, but a larger MAX_CODE_CHARS used to leave the tail
+    unreviewed with nothing in the result saying so.
+    """
+    covered = "".join(text for _, text in chunks)
+    missing = len(code) - len(covered)
+    if missing <= 0:
+        return None
+    return missing, covered.count("\n") + 1
+
+
 def shift_line(line_number, offset: int):
     """Move a line number reported for a piece to its place in the whole file.
 

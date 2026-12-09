@@ -3,7 +3,7 @@ import json
 from openai import AsyncOpenAI
 
 from src.agents.state import PRState, CodeIssue
-from src.agents.chunking import split_for_llm
+from src.agents.chunking import split_for_llm, unreviewed_tail
 from src.agents.llm_output import parse_llm_issues
 from src.core.config import get_settings
 from src.core.logging import get_logger
@@ -165,7 +165,15 @@ async def static_analysis_agent(state: PRState) -> dict:
 
     # The model sees the whole accepted input, a piece at a time, instead of only the
     # first 3000 characters. One failing piece does not lose the others' findings.
-    for offset, chunk in split_for_llm(state["code"]):
+    chunks = split_for_llm(state["code"])
+    tail = unreviewed_tail(state["code"], chunks)
+    if tail:
+        # Bounded cost per review is intended, but the result has to say what was not reviewed.
+        warnings.append(
+            f"static_analysis: the file is too long for one review; the last {tail[0]} characters "
+            f"(from line {tail[1]}) were not analysed by the LLM"
+        )
+    for offset, chunk in chunks:
         try:
             prompt = f"""Analyze this {state['language']} code for quality issues.
 
