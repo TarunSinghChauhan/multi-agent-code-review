@@ -21,6 +21,12 @@ MAX_CODE_CHARS = int(os.getenv("MAX_CODE_CHARS", "6000"))
 DAILY_REVIEW_LIMIT = int(os.getenv("DAILY_REVIEW_LIMIT", "30"))
 PER_IP_HOURLY_LIMIT = int(os.getenv("PER_IP_HOURLY_LIMIT", "5"))
 MAX_STORED_JOBS = 100
+MAX_TRACKED_IPS = 5000
+# How many proxies in front of this app append to X-Forwarded-For. A proxy appends the address
+# it received the request from, so the real client is the Nth entry from the RIGHT; anything
+# further left is whatever the client chose to send. 0 (the default) keeps the old behaviour of
+# trusting the first entry, which any client can set to bypass the per-IP limit.
+TRUSTED_PROXY_HOPS = int(os.getenv("TRUSTED_PROXY_HOPS", "0"))
 
 _job_status: dict[str, str] = {}
 _job_results: dict[str, dict] = {}
@@ -33,10 +39,37 @@ def _today() -> str:
 
 
 def _client_ip(http_request: Request) -> str:
+    socket_ip = http_request.client.host if http_request.client else "unknown"
     forwarded = http_request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return http_request.client.host if http_request.client else "unknown"
+    if not forwarded:
+        return socket_ip
+    entries = [e.strip() for e in forwarded.split(",") if e.strip()]
+    if TRUSTED_PROXY_HOPS <= 0:
+        return entries[0] if entries else socket_ip
+    if len(entries) < TRUSTED_PROXY_HOPS:
+        # Fewer entries than proxies we expect: the header did not come through them, so none
+        # of it can be trusted. The connection's own address cannot be forged.
+        return socket_ip
+    return entries[-TRUSTED_PROXY_HOPS]
+
+
+def _prune_ip_hits(now: float) -> None:
+    """Keep the per-IP table bounded without handing anyone a fresh allowance.
+
+    It used to be cleared outright past 5000 entries, which reset every client's hourly count
+    at once. Now entries whose last hit is more than an hour old go first (they no longer
+    count for anything), and only if that is not enough are the entries closest to their
+    limit kept and the ones with the fewest recent hits dropped.
+    """
+    if len(_ip_hits) <= MAX_TRACKED_IPS:
+        return
+    for ip in [ip for ip, hits in _ip_hits.items() if not hits or now - hits[-1] > 3600]:
+        del _ip_hits[ip]
+    excess = len(_ip_hits) - MAX_TRACKED_IPS
+    if excess > 0:
+        by_value = sorted(_ip_hits, key=lambda ip: (len(_ip_hits[ip]), _ip_hits[ip][-1]))
+        for ip in by_value[:excess]:
+            del _ip_hits[ip]
 
 
 def _enforce_limits(http_request: Request) -> None:
@@ -48,8 +81,7 @@ def _enforce_limits(http_request: Request) -> None:
     if _daily["count"] >= DAILY_REVIEW_LIMIT:
         raise HTTPException(status_code=429, detail="Daily demo limit reached. Please try again tomorrow.")
 
-    if len(_ip_hits) > 5000:
-        _ip_hits.clear()
+    _prune_ip_hits(now)
     hits = _ip_hits[_client_ip(http_request)]
     while hits and now - hits[0] > 3600:
         hits.popleft()
