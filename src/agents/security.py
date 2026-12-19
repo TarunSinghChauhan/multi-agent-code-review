@@ -44,9 +44,15 @@ def _get_client() -> AsyncOpenAI:
     only needs the non-LLM helpers."""
     global _client
     if _client is None:
+        # AGENT_TIMEOUT_SECONDS (default 60) was declared in the settings and .env.example but never
+        # used, so every call ran with the SDK defaults: a 10 minute read timeout and 2 retries. A
+        # provider that accepted the connection and then stalled left the review "running" for
+        # hours. A timed-out piece is reported as a warning (see the except below), not lost silently.
         _client = AsyncOpenAI(
             api_key=settings.openrouter_api_key,
             base_url="https://openrouter.ai/api/v1",
+            timeout=float(settings.agent_timeout_seconds),
+            max_retries=1,
         )
     return _client
 
