@@ -76,7 +76,10 @@ SECURITY_PATTERNS = [
         "suggestion": "Store secrets in environment variables, never in code",
     },
     {
-        "pattern": r"eval\s*\(",
+        # Not preceded by a name character or a dot, so ast.literal_eval(...) (the fix this very
+        # check recommends), model.eval(), retrieval(...) and df.eval(...) are not reported as the
+        # builtin. builtins.eval(...) is the builtin and stays covered.
+        "pattern": r"(?<![\w.])eval\s*\(|\bbuiltins\.eval\s*\(",
         "type": "eval_usage",
         "severity": "high",
         "title": "Dangerous eval() Usage",
@@ -84,7 +87,9 @@ SECURITY_PATTERNS = [
         "suggestion": "Use safer alternatives like ast.literal_eval() for data parsing",
     },
     {
-        "pattern": r"exec\s*\(",
+        # Same rule as eval: asyncio.create_subprocess_exec(...) (the safe, no-shell variant) and
+        # other names that merely end in "exec" are not the builtin exec().
+        "pattern": r"(?<![\w.])exec\s*\(|\bbuiltins\.exec\s*\(",
         "type": "exec_usage",
         "severity": "high",
         "title": "Dangerous exec() Usage",
